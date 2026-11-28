@@ -5,6 +5,10 @@ from app.inference.postprocess import aggregate_raw_levels, build_response
 from app.inference.transforms import prepare_tensor
 from app.model import get_model
 
+# Minimum detection confidence to consider an image a valid avocado detection.
+# Below this, the frame is treated as "no avocado" rather than forcing a guess.
+DETECTION_CONFIDENCE_THRESHOLD = 0.5
+
 
 def predict_image(pil_img) -> dict:
     model = get_model()
@@ -22,6 +26,10 @@ def predict_image(pil_img) -> dict:
 
     probas = _select_probas(pred_logits)
     selected_index = _select_best_index(probas)
+    if selected_index is None:
+        return {"ripeness": None, "confidence": 0.0, "advice": None,
+                "raw_level": None, "selected_attr": 0.0, "max_attr": 0.0,
+                "box": None}
 
     return build_response(probas, pred_boxes, pred_attrs, selected_index, pil_img.size)
 
@@ -29,15 +37,15 @@ def predict_image(pil_img) -> dict:
 def predict_images(pil_images: list) -> dict:
     """Aggregate predictions across multiple images of the same avocado.
 
-    Runs each image through the model, keeps those with a plausible detection,
-    and combines their raw ripeness by median.
+    Runs each image through the model, keeps those with a plausible detection
+    (confidence above threshold), and combines their raw ripeness by median.
     """
     per_image = [predict_image(img) for img in pil_images]
 
     raw_levels = []
     per_image_results = []
     for res in per_image:
-        if res.get("confidence", 0) <= 0.0:
+        if res.get("raw_level") is None or res.get("confidence", 0) < DETECTION_CONFIDENCE_THRESHOLD:
             continue
         raw_levels.append(res["raw_level"])
         per_image_results.append(res)
@@ -80,9 +88,13 @@ def _select_probas(pred_logits: torch.Tensor) -> torch.Tensor:
     return probas_0
 
 
-def _select_best_index(probas: torch.Tensor) -> int:
-    keep = probas > 0.5
-    if keep.sum() == 0:
-        keep = torch.zeros_like(probas, dtype=torch.bool)
-        keep[probas.argmax()] = True
-    return torch.where(keep)[0][0].item()
+def _select_best_index(probas: torch.Tensor, threshold: float = DETECTION_CONFIDENCE_THRESHOLD):
+    """Return the index of the best detection above threshold, or None if none.
+
+    A detection is only valid if its score passes `threshold`; we do NOT force a
+    selection when nothing resembles an avocado (that caused false "ripeness"
+    results on arbitrary objects).
+    """
+    if probas.max().item() < threshold:
+        return None
+    return torch.argmax(probas).item()
