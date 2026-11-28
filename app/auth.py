@@ -26,7 +26,7 @@ def verify_clerk_user(authorization: str = Header(None)) -> str:
     if len(auth_parts) != 2 or auth_parts[0].lower() != "bearer":
         raise HTTPException(status_code=401, detail="Missing or invalid security token")
 
-    if not jwks_client or not config.JWT_ISSUER or not config.JWT_AUDIENCE:
+    if not jwks_client or not config.JWT_ISSUER:
         logger.error("JWT configuration is incomplete")
         raise HTTPException(status_code=503, detail="Authentication is unavailable")
 
@@ -34,12 +34,16 @@ def verify_clerk_user(authorization: str = Header(None)) -> str:
 
     try:
         signing_key = jwks_client.get_signing_key_from_jwt(token)
+        # We intentionally do NOT verify `audience`: the access gate is Clerk
+        # signature + issuer (only Clerk can sign, and only our instance issues),
+        # plus invitation-only sign-up. There is a single API here, so an audience
+        # claim adds a string match without extra security. Re-add it only if we
+        # later share Clerk tokens across multiple services.
         payload = jwt.decode(
             token,
             signing_key.key,
             algorithms=["RS256"],
             issuer=config.JWT_ISSUER,
-            audience=config.JWT_AUDIENCE,
             leeway=30,
         )
         return payload.get("sub")

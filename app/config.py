@@ -18,13 +18,18 @@ CORS_ORIGINS = [
 # Clerk / JWT
 JWKS_URL = os.getenv("CLERK_JWKS_URL")
 JWT_ISSUER = os.getenv("CLERK_JWT_ISSUER")
-JWT_AUDIENCE = os.getenv("CLERK_JWT_AUDIENCE")
 
 # Model artifact
 MODEL_SHA256 = os.getenv("MODEL_SHA256")
 MODEL_GCS_URI = os.getenv("MODEL_GCS_URI")
 MODEL_PATH = os.getenv("MODEL_PATH", "/tmp/model.pth")
 RFDETR_DOWNLOAD_DIR = os.getenv("RFDETR_DOWNLOAD_DIR", "/tmp/rfdetr")
+
+# Base RF-DETR pretrain (needed only to construct the model, then overwritten).
+# Downloaded from GCS at runtime into RFDETR_DOWNLOAD_DIR, so it is NOT baked
+# into the container image.
+MODEL_BASE_GCS_URI = os.getenv("MODEL_BASE_GCS_URI")
+MODEL_BASE_FILENAME = os.getenv("MODEL_BASE_FILENAME", "rf-detr-small.pth")
 
 # Rate limiting
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "20"))

@@ -1,4 +1,13 @@
-"""RF-DETR model loading with integrity verification."""
+"""RF-DETR model loading with integrity verification.
+
+The fine-tuned weights and the base pretrain both live in GCS and are downloaded
+to /tmp at runtime (NOT baked into the container image). This keeps the image small.
+
+Why the base pretrain is needed at all: RFDETRSmall() constructs the architecture
+and loads "rf-detr-small.pth" before we overwrite it with our fine-tuned state_dict.
+By passing an absolute local path as pretrain_weights, the fork skips its own
+download (which would otherwise try to write to the non-writable CWD /app).
+"""
 import hashlib
 import hmac
 import logging
@@ -18,15 +27,14 @@ model_load_error = None
 model_lock = threading.Lock()
 
 
-def ensure_model_available() -> None:
-    """Download the model from GCS to the local path if not already present."""
-    if os.path.exists(_weights_filename):
+def _download_gcs(uri: str, destination: Path) -> None:
+    """Download a gs:// object to a local path atomically (no-op if present)."""
+    if os.path.exists(destination):
         return
-    if not config.MODEL_GCS_URI or not config.MODEL_GCS_URI.startswith("gs://"):
-        raise RuntimeError("MODEL_GCS_URI must be a private gs:// URI")
+    if not uri or not uri.startswith("gs://"):
+        raise RuntimeError(f"Expected a gs:// URI, got: {uri!r}")
 
-    bucket_name, object_name = config.MODEL_GCS_URI[5:].split("/", 1)
-    destination = Path(_weights_filename)
+    bucket_name, object_name = uri[5:].split("/", 1)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary_path = destination.with_suffix(destination.suffix + ".download")
 
@@ -37,11 +45,23 @@ def ensure_model_available() -> None:
         blob = client.bucket(bucket_name).blob(object_name)
         blob.download_to_filename(str(temporary_path))
         os.replace(temporary_path, destination)
-        logger.info("Downloaded model artifact from Cloud Storage")
+        logger.info("Downloaded %s from Cloud Storage", destination.name)
     except Exception:
         temporary_path.unlink(missing_ok=True)
-        logger.exception("Model artifact download failed")
+        logger.exception("Model artifact download failed: %s", destination.name)
         raise
+
+
+def ensure_model_available() -> None:
+    _download_gcs(config.MODEL_GCS_URI, Path(_weights_filename))
+
+
+def _ensure_base_pretrain_available() -> Path:
+    """Download the base RF-DETR pretrain into a writable dir and return its path."""
+    base_path = Path(config.RFDETR_DOWNLOAD_DIR) / config.MODEL_BASE_FILENAME
+    if not os.path.exists(base_path):
+        _download_gcs(config.MODEL_BASE_GCS_URI, base_path)
+    return base_path
 
 
 def sha256_file(path: str) -> str:
@@ -65,6 +85,8 @@ def get_model():
 
         try:
             ensure_model_available()
+            base_pretrain_path = _ensure_base_pretrain_available()
+
             if not config.MODEL_SHA256:
                 raise RuntimeError("MODEL_SHA256 is not configured")
 
@@ -80,10 +102,13 @@ def get_model():
                 print(traceback.format_exc())
                 raise
 
+            # Pass an absolute pretrain path so the fork loads it directly and
+            # skips its own download (which writes to non-writable CWD).
             base_model = RFDETRSmall(
                 resolution=640,
                 num_classes=1,
                 num_attributes=1,
+                pretrain_weights=str(base_pretrain_path),
                 download_dir=config.RFDETR_DOWNLOAD_DIR,
             )
 
