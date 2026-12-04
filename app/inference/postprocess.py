@@ -35,19 +35,19 @@ def build_response(
     ripeness_score = (pooled_attr * 4.0) + 1.0
     avocado_box = normalized_box_to_pixels(selected_box, *image_size)
 
-    if ripeness_score < 1.8:
+    if ripeness_score < 1.62:
         ripeness_label = "Firm & Green (Stage 1 - Unripe)"
         advice = "Rock hard. Needs about 4-5 days. Keep it at room temperature in a paper bag with a banana to accelerate ripening."
-    elif 1.8 <= ripeness_score < 2.5:
+    elif ripeness_score < 2.80:
         ripeness_label = "Breaking (Stage 2 - Turning)"
         advice = "Slightly yielding at the stem. Needs 2 more days. Ideal if you are prepping sliced elements for later in the week."
-    elif 2.5 <= ripeness_score < 3.6:
+    elif ripeness_score < 3.80:
         ripeness_label = "Perfectly Ripe (Stage 3 - Ready!)"
         advice = (
             "Optimal yielding texture. Ideal for guacamole or spreading on avocado "
             "toast right now. Move to the fridge to preserve this state."
         )
-    elif 3.6 <= ripeness_score < 4.3:
+    elif ripeness_score < 4.25:
         ripeness_label = "Firm-Safe Overripe (Stage 4 - Eat Immediately)"
         advice = "Very soft. Yields deeply to slight pressure. Check internal flesh carefully for minor bruising, perfect for immediate smoothies or dressings."
     else:
