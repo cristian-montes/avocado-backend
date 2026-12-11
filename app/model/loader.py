@@ -64,7 +64,10 @@ def _download_gcs(uri: str, destination: Path, expected_sha256: str | None = Non
         blob = client.bucket(bucket_name).blob(object_name)
         blob.download_to_filename(str(temporary_path))
         os.replace(temporary_path, destination)
-        logger.info("Downloaded %s from Cloud Storage", destination.name)
+        logger.info(
+            "Downloaded %s from Cloud Storage (size=%s sha256=%s)",
+            destination.name, os.path.getsize(destination), sha256_file(str(destination)),
+        )
     except Exception:
         temporary_path.unlink(missing_ok=True)
         logger.exception("Model artifact download failed: %s", destination.name)
@@ -110,6 +113,12 @@ def get_model():
                 raise RuntimeError("MODEL_SHA256 is not configured")
 
             if not hmac.compare_digest(sha256_file(_weights_filename), config.MODEL_SHA256.lower()):
+                actual = sha256_file(_weights_filename)
+                logger.error(
+                    "Hash mismatch: file=%s expected=%s actual=%s path=%s size=%s",
+                    _weights_filename, config.MODEL_SHA256.lower(), actual,
+                    _weights_filename, os.path.getsize(_weights_filename),
+                )
                 raise RuntimeError("Model artifact hash does not match MODEL_SHA256")
 
             try:
