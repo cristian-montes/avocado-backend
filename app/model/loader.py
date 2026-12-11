@@ -21,16 +21,35 @@ from app import config
 
 logger = logging.getLogger(__name__)
 
-_weights_filename = config.MODEL_PATH
+# Version the local weight path by the expected SHA so a stale file from a previous
+# deploy (same instance, reused /tmp) can never be picked up under a new SHA.
+def _versioned_weights_path() -> Path:
+    base = Path(config.MODEL_PATH)
+    sha = (config.MODEL_SHA256 or "unknown")[:16]
+    return base.with_name(f"{base.stem}-{sha}{base.suffix}")
+
+
+_weights_filename = str(_versioned_weights_path())
 pytorch_model = None
 model_load_error = None
 model_lock = threading.Lock()
 
 
-def _download_gcs(uri: str, destination: Path) -> None:
-    """Download a gs:// object to a local path atomically (no-op if present)."""
+def _download_gcs(uri: str, destination: Path, expected_sha256: str | None = None) -> None:
+    """Download a gs:// object to a local path atomically.
+
+    If the file already exists AND expected_sha256 is given, verify it; if the hash
+    does not match (stale/corrupt), re-download. This prevents the classic
+    "warm instance reuses old /tmp file" mismatch.
+    """
+    # Fast path: a valid local file already present (verified if we have a hash).
     if os.path.exists(destination):
-        return
+        if expected_sha256 is None:
+            return
+        if hmac.compare_digest(sha256_file(str(destination)), expected_sha256.lower()):
+            return
+        logger.warning("Existing %s failed hash check; re-downloading", destination.name)
+
     if not uri or not uri.startswith("gs://"):
         raise RuntimeError(f"Expected a gs:// URI, got: {uri!r}")
 
@@ -53,7 +72,7 @@ def _download_gcs(uri: str, destination: Path) -> None:
 
 
 def ensure_model_available() -> None:
-    _download_gcs(config.MODEL_GCS_URI, Path(_weights_filename))
+    _download_gcs(config.MODEL_GCS_URI, Path(_weights_filename), expected_sha256=config.MODEL_SHA256)
 
 
 def _ensure_base_pretrain_available() -> Path:
