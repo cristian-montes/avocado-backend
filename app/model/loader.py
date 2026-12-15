@@ -79,10 +79,18 @@ def ensure_model_available() -> None:
 
 
 def _ensure_base_pretrain_available() -> Path:
-    """Download the base RF-DETR pretrain into a writable dir and return its path."""
-    base_path = Path(config.RFDETR_DOWNLOAD_DIR) / config.MODEL_BASE_FILENAME
-    if not os.path.exists(base_path):
-        _download_gcs(config.MODEL_BASE_GCS_URI, base_path)
+    """Download the base RF-DETR pretrain into a writable dir and return its path.
+
+    Versioned by SHA (when MODEL_BASE_SHA256 is set) and hash-verified, so a
+    tampered or stale base file is rejected re-downloaded before torch.load runs.
+    """
+    base_sha = (config.MODEL_BASE_SHA256 or "").lower() or None
+    name = config.MODEL_BASE_FILENAME
+    if base_sha:
+        p = Path(name)
+        name = f"{p.stem}-{base_sha[:16]}{p.suffix}"
+    base_path = Path(config.RFDETR_DOWNLOAD_DIR) / name
+    _download_gcs(config.MODEL_BASE_GCS_URI, base_path, expected_sha256=base_sha)
     return base_path
 
 

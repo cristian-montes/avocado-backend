@@ -46,7 +46,12 @@ def verify_clerk_user(authorization: str = Header(None)) -> str:
             issuer=config.JWT_ISSUER,
             leeway=30,
         )
-        return payload.get("sub")
+        sub = payload.get("sub")
+        if not sub:
+            # A user-stable identity is mandatory; without it the rate limiter
+            # would collapse all such tokens into one bucket.
+            raise HTTPException(status_code=401, detail="Invalid security token")
+        return sub
     except HTTPException:
         raise
     except Exception as e:
