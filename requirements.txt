@@ -15,5 +15,6 @@ peft==0.19.1
 opencv-python-headless==4.10.0.84
 pillow==12.3.0
 google-cloud-storage==2.18.2
+google-cloud-firestore==2.19.0
 
 rfdetr @ git+https://github.com/cristian-montes/rf-detr.git@d32566dcbdf5412fcb33d9b504a0dba100525abd

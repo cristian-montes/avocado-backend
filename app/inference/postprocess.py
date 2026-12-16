@@ -35,34 +35,26 @@ def build_response(
     ripeness_score = (pooled_attr * 4.0) + 1.0
     avocado_box = normalized_box_to_pixels(selected_box, *image_size)
 
-    if ripeness_score < 1.8:
-        ripeness_label = "Firm & Green (Stage 1 - Unripe)"
-        advice = "Rock hard. Needs about 4-5 days. Keep it at room temperature in a paper bag with a banana to accelerate ripening."
-    elif 1.8 <= ripeness_score < 2.5:
-        ripeness_label = "Breaking (Stage 2 - Turning)"
-        advice = "Slightly yielding at the stem. Needs 2 more days. Ideal if you are prepping sliced elements for later in the week."
-    elif 2.5 <= ripeness_score < 3.6:
-        ripeness_label = "Perfectly Ripe (Stage 3 - Ready!)"
-        advice = (
-            "Optimal yielding texture. Ideal for guacamole or spreading on avocado "
-            "toast right now. Move to the fridge to preserve this state."
-        )
-    elif 3.6 <= ripeness_score < 4.3:
-        ripeness_label = "Firm-Safe Overripe (Stage 4 - Eat Immediately)"
-        advice = "Very soft. Yields deeply to slight pressure. Check internal flesh carefully for minor bruising, perfect for immediate smoothies or dressings."
-    else:
-        ripeness_label = "Past Prime (Stage 5 - Spoiled)"
-        advice = "Significantly hollow or mushy feel. High likelihood of structural browning inside. Inspect structural integrity before using."
+    # Collapse the internal 1-5 scale into 3 user-facing categories. The numeric
+    # score/stage is NEVER returned to clients (protects the model from probing /
+    # distillation). Calibrated boundaries: Ripe = stage 3 = [2.80, 3.80).
+    category = _category_for(ripeness_score)
 
     return {
-        "ripeness": ripeness_label,
+        "category": category,
         "confidence": round(final_confidence, 2),
-        "advice": advice,
-        "raw_level": round(ripeness_score, 2),
-        "selected_attr": round(selected_attr, 4),
-        "max_attr": round(float(pred_attrs.max()), 4),
         "box": avocado_box,
+        # internal-only fields (stripped before leaving the API; used for aggregation)
+        "_raw_level": ripeness_score,
     }
+
+
+def _category_for(ripeness_score: float) -> str:
+    if ripeness_score < 2.80:
+        return "underripe"   # stages 1-2
+    if ripeness_score < 3.80:
+        return "ripe"        # stage 3
+    return "overripe"        # stages 4-5
 
 
 def aggregate_raw_levels(raw_levels: list[float]) -> float:
