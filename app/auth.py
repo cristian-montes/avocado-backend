@@ -45,6 +45,9 @@ def verify_clerk_user(authorization: str = Header(None)) -> str:
             algorithms=["RS256"],
             issuer=config.JWT_ISSUER,
             leeway=30,
+            # Require these claims so a token lacking `exp` (which PyJWT would
+            # otherwise accept as non-expiring) is rejected. Defense-in-depth.
+            options={"require": ["exp", "sub", "iss"]},
         )
         sub = payload.get("sub")
         if not sub:
