@@ -42,3 +42,7 @@ MODEL_BASE_SHA256 = os.getenv("MODEL_BASE_SHA256")
 # Rate limiting
 RATE_LIMIT_REQUESTS = int(os.getenv("RATE_LIMIT_REQUESTS", "20"))
 RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "3600"))
+
+# Daily usage credits (Firestore-backed). Bill protection for open signup.
+DAILY_PER_USER = int(os.getenv("DAILY_PER_USER", "5"))
+DAILY_GLOBAL = int(os.getenv("DAILY_GLOBAL", "300"))

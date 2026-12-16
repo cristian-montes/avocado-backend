@@ -15,6 +15,7 @@ from app.inference import predict_images
 from app.inference.transforms import strip_exif
 from app.model import model_is_loaded
 from app.rate_limit import limiter
+from app import usage
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,12 @@ def _decode_image(file: UploadFile) -> Image.Image:
         return strip_exif(image)
 
 
+@app.get("/usage")
+def usage_status(user_id: str = Depends(verify_clerk_user)):
+    """Return today's scan allowance for the authenticated user (no increment)."""
+    return usage.get_usage(user_id)
+
+
 @app.post("/predict")
 async def predict(
     files: List[UploadFile] = File(...),
@@ -87,9 +94,20 @@ async def predict(
             detail=f"Maximum {MAX_IMAGES_PER_REQUEST} images per request",
         )
 
+    # Daily credits (bill protection). Counts one scan; 429 when exhausted.
+    try:
+        credits_remaining = usage.check_and_increment(user_id)
+    except usage.DailyLimitExceeded:
+        raise HTTPException(
+            status_code=429,
+            detail="You've reached today's limit. Come back tomorrow.",
+        )
+
     try:
         pil_images = [_decode_image(f) for f in files]
-        return predict_images(pil_images)
+        result = predict_images(pil_images)
+        result["credits_remaining"] = credits_remaining
+        return result
     except HTTPException:
         raise
     except (DecompressionBombError, UnidentifiedImageError, OSError) as e:
