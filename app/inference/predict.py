@@ -8,15 +8,15 @@ from app.model import get_model
 # Minimum detection confidence to consider an image a valid avocado detection.
 # Below this, the frame is treated as "no avocado" rather than forcing a guess.
 DETECTION_CONFIDENCE_THRESHOLD = 0.5
+# Below this best-confidence, we ask the user for another angle rather than asserting.
+UNSURE_CONFIDENCE_THRESHOLD = 0.6
 
 
 def _process_output(probas, pred_boxes, pred_attrs, image_size):
     """Turn one image's raw tensors into a response dict (or no-detection)."""
     selected_index = _select_avocado_index(probas, pred_boxes)
     if selected_index is None:
-        return {"ripeness": None, "confidence": 0.0, "advice": None,
-                "raw_level": None, "selected_attr": 0.0, "max_attr": 0.0,
-                "box": None}
+        return {"category": None, "confidence": 0.0, "box": None, "_raw_level": None}
     return build_response(probas, pred_boxes, pred_attrs, selected_index, image_size)
 
 
@@ -49,46 +49,44 @@ def predict_image(pil_img) -> dict:
 def predict_images(pil_images: list) -> dict:
     """Aggregate predictions across multiple images of the same avocado.
 
-    Runs ALL images in one batched forward pass (much faster than one-by-one),
-    keeps those with a plausible detection, and combines ripeness by median.
+    Runs ALL images in one batched forward pass, keeps those with a plausible
+    detection, and combines ripeness by median. The numeric scale is used only
+    internally for aggregation and NEVER returned to the client.
     """
     per_image = _run_batch(pil_images)
 
     raw_levels = []
-    per_image_results = []
+    valid = []
     for res in per_image:
-        if res.get("raw_level") is None or res.get("confidence", 0) < DETECTION_CONFIDENCE_THRESHOLD:
+        if res.get("_raw_level") is None or res.get("confidence", 0) < DETECTION_CONFIDENCE_THRESHOLD:
             continue
-        raw_levels.append(res["raw_level"])
-        per_image_results.append(res)
+        raw_levels.append(res["_raw_level"])
+        valid.append(res)
 
     if not raw_levels:
         return {
-            "ripeness": None,
+            "category": None,
             "confidence": 0.0,
-            "advice": "No avocado detected in any photo. Please retake with clearer images.",
-            "raw_level": None,
-            "selected_attr": 0.0,
-            "max_attr": 0.0,
             "box": None,
             "images_used": 0,
-            "per_image": per_image_results,
+            "needs_another_angle": True,
+            "reason": "no_avocado",
         }
 
     aggregated = aggregate_raw_levels(raw_levels)
-    # Reuse the confidence/box from the image closest to the median (most representative).
-    representative = min(per_image_results, key=lambda r: abs(r["raw_level"] - aggregated))
+    representative = min(valid, key=lambda r: abs(r["_raw_level"] - aggregated))
+
+    # "Needs another angle" when the best per-image confidence is low OR few valid
+    # images were usable -> we don't want to show a confident-but-shaky answer.
+    best_conf = max(r["confidence"] for r in valid)
+    needs_angle = best_conf < UNSURE_CONFIDENCE_THRESHOLD or len(valid) < 2
 
     return {
-        "ripeness": representative["ripeness"],
-        "confidence": representative["confidence"],
-        "advice": representative["advice"],
-        "raw_level": round(aggregated, 2),
-        "selected_attr": representative["selected_attr"],
-        "max_attr": representative["max_attr"],
+        "category": representative["category"],
+        "confidence": round(best_conf, 2),
         "box": representative["box"],
-        "images_used": len(raw_levels),
-        "per_image": per_image_results,
+        "images_used": len(valid),
+        "needs_another_angle": needs_angle,
     }
 
 
