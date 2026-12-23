@@ -49,6 +49,10 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
+from app.admin import router as admin_router  # noqa: E402
+
+app.include_router(admin_router)
+
 
 @app.get("/")
 def home():
