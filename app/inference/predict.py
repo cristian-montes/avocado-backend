@@ -7,9 +7,11 @@ from app.model import get_model
 
 # Minimum detection confidence to consider an image a valid avocado detection.
 # Below this, the frame is treated as "no avocado" rather than forcing a guess.
-DETECTION_CONFIDENCE_THRESHOLD = 0.5
+# Lowered from 0.5 to catch avocados that are off-center / less "studio-like".
+# Re-tested against non-avocados to confirm rejection still holds.
+DETECTION_CONFIDENCE_THRESHOLD = 0.4
 # Below this best-confidence, we ask the user for another angle rather than asserting.
-UNSURE_CONFIDENCE_THRESHOLD = 0.6
+UNSURE_CONFIDENCE_THRESHOLD = 0.55
 
 
 def _process_output(probas, pred_boxes, pred_attrs, image_size):
@@ -125,7 +127,7 @@ def _select_avocado_index(
     if not plausible.any():
         # Relaxed fallback: allow lower confidence only if the geometry is still
         # avocado-like (still rejects full-frame/edge detections).
-        fallback = (probas >= 0.3) & (areas >= 0.02) & (areas <= 0.85)
+        fallback = (probas >= 0.25) & (areas >= 0.02) & (areas <= 0.85)
         plausible = fallback if fallback.any() else torch.zeros_like(plausible)
 
     if not plausible.any():
@@ -139,7 +141,8 @@ def _select_avocado_index(
         (candidate_boxes[:, 0] - 0.5) ** 2 + (candidate_boxes[:, 1] - 0.5) ** 2
     )
 
-    # Prefer detections that are closer to center and not excessive area.
-    ranking_scores = candidate_scores - (0.18 * center_distance) - (0.12 * candidate_areas)
+    # Only a very slight center preference (was 0.18, which over-penalized real,
+    # off-center supermarket shots). Confidence dominates; area still discouraged.
+    ranking_scores = candidate_scores - (0.05 * center_distance) - (0.10 * candidate_areas)
     best_local_index = torch.argmax(ranking_scores).item()
     return int(candidate_indexes[best_local_index].item())
