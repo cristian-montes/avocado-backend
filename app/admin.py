@@ -181,3 +181,170 @@ def queue(
             "status": d.get("status"),
         })
     return {"count": len(items), "images": items}
+
+
+# ── Labels (multi-avocado + evidence) ────────────────────────────────────────
+
+_VALID_STAGES = {1, 2, 3, 4, 5}
+_VALID_DAMAGE = {"none", "bruise", "cut", "brown", "mold"}
+
+
+def _validate_box(box, w, h, where: str):
+    """Validate a pixel box {x,y,w,h} within image bounds. Returns normalized later."""
+    if not isinstance(box, dict):
+        raise HTTPException(status_code=400, detail=f"{where}: box required")
+    try:
+        x, y, bw, bh = float(box["x"]), float(box["y"]), float(box["w"]), float(box["h"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail=f"{where}: box needs x,y,w,h")
+    if bw <= 0 or bh <= 0:
+        raise HTTPException(status_code=400, detail=f"{where}: box w/h must be > 0")
+    # clamp to image bounds (don't reject slightly-out-of-bounds drags)
+    x = max(0, min(x, w - 1)); y = max(0, min(y, h - 1))
+    bw = min(bw, w - x); bh = min(bh, h - y)
+    return {"x": round(x), "y": round(y), "w": round(bw), "h": round(bh)}
+
+
+def _norm_box(box, w, h):
+    return {"x": box["x"]/w, "y": box["y"]/h, "w": box["w"]/w, "h": box["h"]/h}
+
+
+@router.get("/images/{image_id}")
+def get_image(image_id: str, admin: str = Depends(require_admin)) -> dict:
+    """Return image doc + existing label (if any) + a signed download URL."""
+    img_ref = _db().collection("images").document(image_id)
+    snap = img_ref.get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Image not found")
+    d = snap.to_dict()
+    # signed URL (15 min) so the browser can display it from private bucket
+    blob = _gcs().bucket(config.IMAGES_BUCKET).blob(d["gcs_path"])
+    try:
+        url = blob.generate_signed_url(version="v4", expiration=900, method="GET")
+    except Exception:
+        url = None  # signing may be unavailable locally; caller can fall back
+    label_snap = _db().collection("labels").document(image_id).get()
+    return {
+        "image": d,
+        "url": url,
+        "label": label_snap.to_dict() if label_snap.exists else None,
+    }
+
+
+@router.put("/labels/{image_id}")
+def put_label(image_id: str, payload: dict, admin: str = Depends(require_admin)) -> dict:
+    """Upsert a full label doc for an image. Supports multi-avocado via objects[].
+
+    Body:
+    { "objects": [ { sample_tag?, box{x,y,w,h}, stage 1-5, damage?, notes?,
+                     label_confidence?, partial?, features?{...},
+                     evidence?: [{box{x,y,w,h}, note}] } ],
+      "approved": bool }
+    """
+    img_snap = _db().collection("images").document(image_id).get()
+    if not img_snap.exists:
+        raise HTTPException(status_code=404, detail="Image not found")
+    img = img_snap.to_dict()
+    w, h = int(img.get("width") or 1), int(img.get("height") or 1)
+    is_multi = bool(img.get("is_multi"))
+
+    objects_in = (payload or {}).get("objects")
+    if not isinstance(objects_in, list) or len(objects_in) == 0:
+        raise HTTPException(status_code=400, detail="objects[] required (>=1)")
+
+    cleaned = []
+    for i, obj in enumerate(objects_in):
+        where = f"objects[{i}]"
+        stage = obj.get("stage")
+        if stage not in _VALID_STAGES:
+            raise HTTPException(status_code=400, detail=f"{where}: stage must be 1-5")
+        # box required for multi-avocado; optional single
+        box = None
+        if obj.get("box") is not None:
+            box = _validate_box(obj["box"], w, h, where)
+        elif is_multi:
+            raise HTTPException(status_code=400, detail=f"{where}: box required for multi-avocado image")
+
+        damage = obj.get("damage", "none")
+        if damage not in _VALID_DAMAGE:
+            raise HTTPException(status_code=400, detail=f"{where}: invalid damage")
+
+        features = obj.get("features") or {}
+        if not isinstance(features, dict):
+            raise HTTPException(status_code=400, detail=f"{where}: features must be object")
+
+        evidence_clean = []
+        for j, ev in enumerate(obj.get("evidence") or []):
+            evbox = _validate_box(ev.get("box"), w, h, f"{where}.evidence[{j}]")
+            evidence_clean.append({"box": _norm_box(evbox, w, h), "note": (ev.get("note") or "")[:300]})
+
+        cleaned.append({
+            "sample_tag": obj.get("sample_tag"),
+            "box": _norm_box(box, w, h) if box else None,
+            "stage": stage,
+            "damage": damage,
+            "notes": (obj.get("notes") or "")[:500],
+            "label_confidence": obj.get("label_confidence", "certain"),
+            "partial": bool(obj.get("partial", False)),
+            "features": features,
+            "evidence": evidence_clean,
+        })
+
+    doc = {
+        "image_id": image_id,
+        "batch_id": img.get("batch_id"),
+        "objects": cleaned,
+        "approved": bool((payload or {}).get("approved", False)),
+        "labeler": admin,
+        "updated_at": _now(),
+        "schema_version": 1,
+    }
+    _db().collection("labels").document(image_id).set(doc, merge=True)
+    # mark image labeled
+    _db().collection("images").document(image_id).update({"status": "labeled"})
+    return {"image_id": image_id, "objects": len(cleaned), "approved": doc["approved"]}
+
+
+@router.post("/labels/{image_id}/approve")
+def approve_label(image_id: str, payload: dict, admin: str = Depends(require_admin)) -> dict:
+    """Approve or reject a label. Body: {approved: true} OR {excluded_reason: 'blurry'}"""
+    ref = _db().collection("labels").document(image_id)
+    if not ref.get().exists:
+        raise HTTPException(status_code=404, detail="Label not found")
+    approved = bool((payload or {}).get("approved", False))
+    reason = (payload or {}).get("excluded_reason")
+    upd = {"approved": approved, "reviewer": admin, "reviewed_at": _now()}
+    if reason:
+        upd["excluded_reason"] = reason
+        upd["approved"] = False
+    ref.update(upd)
+    status = "labeled" if approved else ("rejected" if reason else "labeled")
+    _db().collection("images").document(image_id).update({"status": status})
+    return {"image_id": image_id, "approved": approved, "excluded_reason": reason}
+
+
+@router.get("/samples/{sample_tag}")
+def get_sample(sample_tag: str, admin: str = Depends(require_admin)) -> dict:
+    """Return all images for a sample tag + the last known stage (cross-day reminder)."""
+    from google.cloud.firestore_v1.base_query import FieldFilter
+    imgs = []
+    for snap in _db().collection("images").where(filter=FieldFilter("sample_tag", "==", sample_tag)).stream():
+        imgs.append(snap.to_dict())
+    last_stage = None
+    last_labeled_at = None
+    # find latest label among these images
+    for im in imgs:
+        ls = _db().collection("labels").document(im["image_id"]).get()
+        if ls.exists:
+            lab = ls.to_dict()
+            if lab.get("objects"):
+                st = lab["objects"][0].get("stage")
+                t = lab.get("updated_at")
+                if t and (last_labeled_at is None or t > last_labeled_at):
+                    last_labeled_at = t; last_stage = st
+    return {
+        "sample_tag": sample_tag,
+        "last_stage": last_stage,
+        "last_labeled_at": last_labeled_at,
+        "images": [{"image_id": i["image_id"], "status": i.get("status")} for i in imgs],
+    }
