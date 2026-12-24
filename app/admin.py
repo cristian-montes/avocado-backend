@@ -348,3 +348,114 @@ def get_sample(sample_tag: str, admin: str = Depends(require_admin)) -> dict:
         "last_labeled_at": last_labeled_at,
         "images": [{"image_id": i["image_id"], "status": i.get("status")} for i in imgs],
     }
+
+
+# ── Dataset export -> Roboflow COCO (approved labels only) ───────────────────
+
+import json as _json
+import random as _random
+
+
+@router.post("/export")
+def export_dataset(payload: dict, admin: str = Depends(require_admin)) -> dict:
+    """Build a frozen Roboflow-COCO dataset version from APPROVED labels.
+
+    Body: { name:"dataset-vN", split:{train,valid,test}, seed:int }
+    Produces GCS: exports/<version>/<split>/{_annotations.coco.json, <images>}
+    Each approved object -> one COCO annotation: bbox + attributes.ripeness_id.
+    """
+    from google.cloud.firestore_v1.base_query import FieldFilter
+
+    name = (payload or {}).get("name") or ("dataset-" + uuid.uuid4().hex[:6])
+    split = (payload or {}).get("split") or {"train": 0.8, "valid": 0.1, "test": 0.1}
+    seed = int((payload or {}).get("seed", 42))
+
+    # gather approved labels
+    approved = []
+    for snap in _db().collection("labels").where(filter=FieldFilter("approved", "==", True)).stream():
+        approved.append(snap.to_dict())
+    if not approved:
+        raise HTTPException(status_code=400, detail="No approved labels to export")
+
+    # load image docs
+    image_ids = [lab["image_id"] for lab in approved]
+    imgdocs = {}
+    for iid in image_ids:
+        s = _db().collection("images").document(iid).get()
+        if s.exists:
+            imgdocs[iid] = s.to_dict()
+
+    # deterministic split
+    _random.seed(seed)
+    _random.shuffle(approved)
+    n = len(approved)
+    n_train = int(n * split["train"]); n_valid = int(n * split["valid"])
+    splits = {
+        "train": approved[:n_train],
+        "valid": approved[n_train:n_train + n_valid],
+        "test": approved[n_train + n_valid:],
+    }
+
+    bucket = _gcs().bucket(config.IMAGES_BUCKET)
+    version = name
+    counts = {}
+    for split_name, labs in splits.items():
+        images_out, annotations_out = [], []
+        ann_id = 1; img_id = 1
+        for lab in labs:
+            img = imgdocs.get(lab["image_id"])
+            if not img:
+                continue
+            w, h = int(img["width"]), int(img["height"])
+            images_out.append({
+                "id": img_id, "file_name": f"{lab['image_id']}.jpg",
+                "width": w, "height": h,
+            })
+            for obj in lab.get("objects", []):
+                box = obj.get("box")
+                if not box:
+                    continue  # skip box-less (can't annotate)
+                # COCO bbox = [x,y,w,h] in pixels
+                x = box["x"] * w; y = box["y"] * h; bw = box["w"] * w; bh = box["h"] * h
+                annotations_out.append({
+                    "id": ann_id, "image_id": img_id, "category_id": 1,
+                    "bbox": [round(x, 2), round(y, 2), round(bw, 2), round(bh, 2)],
+                    "area": round(bw * bh, 2), "iscrowd": 0,
+                    "attributes": {"ripeness_id": int(obj["stage"])},
+                })
+                ann_id += 1
+            # copy image bytes into export prefix
+            src = bucket.blob(img["gcs_path"])
+            dst = bucket.blob(f"exports/{version}/{split_name}/{lab['image_id']}.jpg")
+            if src.exists():
+                bucket.copy_blob(src, bucket, dst.name)
+            img_id += 1
+
+        coco = {
+            "info": {"description": f"avocado {version}"},
+            "licenses": [],
+            "images": images_out,
+            "annotations": annotations_out,
+            "categories": [{"id": 1, "name": "avocado", "supercategory": "none"}],
+        }
+        blob = bucket.blob(f"exports/{version}/{split_name}/_annotations.coco.json")
+        blob.upload_from_string(_json.dumps(coco), content_type="application/json")
+        counts[split_name] = {"images": len(images_out), "annotations": len(annotations_out)}
+
+    meta = {
+        "dataset_version": version,
+        "gcs_prefix": f"exports/{version}",
+        "counts": counts,
+        "split": split, "seed": seed, "labeler": admin,
+        "created_at": _now(), "frozen": True, "schema_version": 1,
+    }
+    _db().collection("exports").document(version).set(meta)
+    return meta
+
+
+@router.get("/export/{version}")
+def get_export(version: str, admin: str = Depends(require_admin)) -> dict:
+    s = _db().collection("exports").document(version).get()
+    if not s.exists:
+        raise HTTPException(status_code=404, detail="Export not found")
+    return s.to_dict()
