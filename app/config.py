@@ -46,3 +46,11 @@ RATE_LIMIT_WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "3600"))
 # Daily usage credits (Firestore-backed). Bill protection for open signup.
 DAILY_PER_USER = int(os.getenv("DAILY_PER_USER", "5"))
 DAILY_GLOBAL = int(os.getenv("DAILY_GLOBAL", "300"))
+
+# Admin tool
+# Comma-separated Clerk subs allowed to use /admin. Empty = no admins (safe default).
+ADMIN_USER_IDS = [
+    u.strip() for u in os.getenv("ADMIN_USER_IDS", "").split(",") if u.strip()
+]
+# Private GCS bucket for uploaded training images.
+IMAGES_BUCKET = os.getenv("IMAGES_BUCKET", "avocado-ripeness-images")
