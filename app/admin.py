@@ -90,12 +90,49 @@ def create_batch(
         "location": payload.get("location", ""),
         "lighting_conditions": payload.get("lighting_conditions", ""),
         "collector": admin,
+        "is_test": bool(payload.get("is_test", False)),
         "image_count": 0,
         "created_at": _now(),
         "schema_version": 1,
     }
     _db().collection("batches").document(batch_id).set(doc)
     return {"batch_id": batch_id, "created_at": doc["created_at"]}
+
+
+@router.get("/batches")
+def list_batches(admin: str = Depends(require_admin)) -> dict:
+    """List batches (newest first)."""
+    items = []
+    for snap in _db().collection("batches").stream():
+        d = snap.to_dict()
+        items.append({
+            "batch_id": d.get("batch_id"),
+            "label": d.get("label"),
+            "is_test": d.get("is_test", False),
+            "image_count": d.get("image_count", 0),
+            "created_at": d.get("created_at"),
+        })
+    items.sort(key=lambda x: x.get("created_at") or "", reverse=True)
+    return {"count": len(items), "batches": items}
+
+
+@router.put("/batches/{batch_id}")
+def update_batch(batch_id: str, payload: dict, admin: str = Depends(require_admin)) -> dict:
+    """Update batch fields (currently is_test, label, notes). Body: partial fields."""
+    ref = _db().collection("batches").document(batch_id)
+    if not ref.get().exists:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    upd = {}
+    if "is_test" in (payload or {}):
+        upd["is_test"] = bool(payload["is_test"])
+    if "label" in (payload or {}):
+        upd["label"] = payload["label"]
+    if "notes" in (payload or {}):
+        upd["notes"] = payload["notes"]
+    if not upd:
+        raise HTTPException(status_code=400, detail="No updatable fields provided")
+    ref.update(upd)
+    return {"batch_id": batch_id, **upd}
 
 
 @router.post("/upload")
@@ -384,6 +421,21 @@ def export_dataset(payload: dict, admin: str = Depends(require_admin)) -> dict:
         s = _db().collection("images").document(iid).get()
         if s.exists:
             imgdocs[iid] = s.to_dict()
+
+    # EXCLUDE test batches from training export
+    test_batch_cache = {}
+    def _is_test_batch(bid):
+        if bid not in test_batch_cache:
+            bs = _db().collection("batches").document(bid).get() if bid else None
+            test_batch_cache[bid] = bool(bs.get("is_test")) if (bs and bs.exists) else False
+        return test_batch_cache[bid]
+
+    approved = [
+        lab for lab in approved
+        if not _is_test_batch((imgdocs.get(lab["image_id"]) or {}).get("batch_id"))
+    ]
+    if not approved:
+        raise HTTPException(status_code=400, detail="No approved labels to export (after excluding test batches)")
 
     # deterministic split
     _random.seed(seed)
