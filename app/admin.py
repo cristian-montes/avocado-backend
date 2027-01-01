@@ -511,3 +511,19 @@ def get_export(version: str, admin: str = Depends(require_admin)) -> dict:
     if not s.exists:
         raise HTTPException(status_code=404, detail="Export not found")
     return s.to_dict()
+
+
+# ── Admin inference (single photo allowed; no daily credits) ─────────────────
+
+@router.post("/infer")
+async def admin_infer(
+    file: UploadFile = File(...),
+    admin: str = Depends(require_admin),
+) -> dict:
+    """Run inference on ONE image for the admin. Unlike public /predict this allows a
+    single confident photo (allow_single=True) and does NOT consume daily credits."""
+    from app.inference import predict_images
+
+    img = _validate_and_clean(file)
+    result = predict_images([img], allow_single=True)
+    return result
