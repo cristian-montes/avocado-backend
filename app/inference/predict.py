@@ -48,7 +48,7 @@ def predict_image(pil_img) -> dict:
     return _run_batch([pil_img])[0]
 
 
-def predict_images(pil_images: list) -> dict:
+def predict_images(pil_images: list, allow_single: bool = False) -> dict:
     """Aggregate predictions across multiple images of the same avocado.
 
     Runs ALL images in one batched forward pass, keeps those with a plausible
@@ -78,10 +78,11 @@ def predict_images(pil_images: list) -> dict:
     aggregated = aggregate_raw_levels(raw_levels)
     representative = min(valid, key=lambda r: abs(r["_raw_level"] - aggregated))
 
-    # "Needs another angle" when the best per-image confidence is low OR few valid
-    # images were usable -> we don't want to show a confident-but-shaky answer.
+    # "Needs another angle" when the best per-image confidence is low. For the public
+    # flow we ALSO require >=2 valid images (nudge users to take multiple angles); the
+    # admin single-photo path sets allow_single=True to bypass that requirement.
     best_conf = max(r["confidence"] for r in valid)
-    needs_angle = best_conf < UNSURE_CONFIDENCE_THRESHOLD or len(valid) < 2
+    needs_angle = best_conf < UNSURE_CONFIDENCE_THRESHOLD or (not allow_single and len(valid) < 2)
 
     return {
         "category": representative["category"],
