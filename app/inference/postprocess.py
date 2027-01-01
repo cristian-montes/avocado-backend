@@ -50,11 +50,15 @@ def build_response(
 
 
 def _category_for(ripeness_score: float) -> str:
+    # Grouping per product definition:
+    #   underripe = stages 1-2, ripe = stages 3-4, overripe = stage 5.
+    # Boundaries are midpoints between calibrated stage averages
+    # (s2~2.03, s3~3.56, s4~4.03, s5~4.48).
     if ripeness_score < 2.80:
         return "underripe"   # stages 1-2
-    if ripeness_score < 3.80:
-        return "ripe"        # stage 3
-    return "overripe"        # stages 4-5
+    if ripeness_score < 4.25:
+        return "ripe"        # stages 3-4  (boundary between s4 and s5)
+    return "overripe"        # stage 5
 
 
 def aggregate_raw_levels(raw_levels: list[float]) -> float:
