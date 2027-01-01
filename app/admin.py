@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import Response
 from PIL import Image
 
 from app import config
@@ -248,24 +249,35 @@ def _norm_box(box, w, h):
 
 @router.get("/images/{image_id}")
 def get_image(image_id: str, admin: str = Depends(require_admin)) -> dict:
-    """Return image doc + existing label (if any) + a signed download URL."""
+    """Return image doc + existing label (if any). Image BYTES are served via
+    GET /admin/image/{image_id} (proxy), not a signed URL."""
     img_ref = _db().collection("images").document(image_id)
     snap = img_ref.get()
     if not snap.exists:
         raise HTTPException(status_code=404, detail="Image not found")
     d = snap.to_dict()
-    # signed URL (15 min) so the browser can display it from private bucket
-    blob = _gcs().bucket(config.IMAGES_BUCKET).blob(d["gcs_path"])
-    try:
-        url = blob.generate_signed_url(version="v4", expiration=900, method="GET")
-    except Exception:
-        url = None  # signing may be unavailable locally; caller can fall back
     label_snap = _db().collection("labels").document(image_id).get()
     return {
         "image": d,
-        "url": url,
         "label": label_snap.to_dict() if label_snap.exists else None,
     }
+
+
+@router.get("/image/{image_id}")
+def get_image_bytes(image_id: str, admin: str = Depends(require_admin)) -> Response:
+    """Stream the raw image bytes (admin-only). Used by the labeling UI; avoids
+    GCS signed-URL permission complexity on Cloud Run."""
+    snap = _db().collection("images").document(image_id).get()
+    if not snap.exists:
+        raise HTTPException(status_code=404, detail="Image not found")
+    d = snap.to_dict()
+    blob = _gcs().bucket(config.IMAGES_BUCKET).blob(d["gcs_path"])
+    try:
+        data = blob.download_as_bytes()
+    except Exception:
+        raise HTTPException(status_code=404, detail="Image object not found")
+    return Response(content=data, media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=300"})
 
 
 @router.put("/labels/{image_id}")
